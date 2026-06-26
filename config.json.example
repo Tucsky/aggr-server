@@ -36,7 +36,9 @@
     "KRAKEN:ETH/USD",
     "HUOBI:ethusdt",
     "HUOBI:ETH-USD",
-    "BINANCE_FUTURES:ethusd_perp"
+    "BINANCE_FUTURES:ethusd_perp",
+    "HYPERLIQUID:BTC",
+    "HYPERLIQUID:@142"
   ],
   "backupInterval": 5000,
   "collect": true,
