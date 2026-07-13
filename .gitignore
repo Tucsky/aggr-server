@@ -26,3 +26,6 @@ events.log
 
 #  3rd party
 coinalize.key
+
+# jetbrains
+/.idea
