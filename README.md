@@ -1,3 +1,27 @@
+<!-- FORK NOTICE -->
+> **Fork: `munoreqa/aggr-server-timescaledb`** — a fork of
+> [`Tucsky/aggr-server`](https://github.com/Tucsky/aggr-server) that adds a
+> **native TimescaleDB (Postgres) storage backend** so bars land directly in
+> Postgres as the single source of truth — no InfluxDB.
+>
+> **Why this fork exists:** the upstream project stores bars in InfluxDB 1.x.
+> A downstream trading bot (`weaver`) needs real-time 1m OHLCV in Postgres.
+> Bridging InfluxDB → Postgres via `influxdb_fdw` is a structural dead end
+> (the FDW can't read InfluxDB 1.x named retention policies → 0 rows). Rather
+> than run two databases and an ETL, this fork makes Postgres/TimescaleDB the
+> storage backend directly.
+>
+> **Status: bootstrap only.** The design and background notes are written; the
+> `src/storage/pg.js` backend is not implemented yet.
+> **Start here:** [`docs/superpowers/specs/2026-07-13-timescaledb-storage-backend-design.md`](docs/superpowers/specs/2026-07-13-timescaledb-storage-backend-design.md),
+> with supporting notes in [`docs/superpowers/notes/`](docs/superpowers/notes/).
+>
+> A separate, already-working stopgap (Option B: a poller that ETLs bars out of
+> aggr-server's `/historical` endpoint into Postgres) lives in the sibling
+> deployment repo `../aggr-server` (`poller/`). weaver can start on that and
+> later switch its reads from `bars_1m` to this fork's `trades_1m`.
+<!-- END FORK NOTICE -->
+
 # Aggr server
 
 Autonomous multi market trades monitoring, storing and resampling solution
