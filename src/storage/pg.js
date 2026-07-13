@@ -47,9 +47,10 @@ class PgStorage {
 
   static buildInsertBatches(trades, batchSize) {
     const batches = []
+    const step = batchSize > 0 ? batchSize : trades.length
 
-    for (let i = 0; i < trades.length; i += batchSize) {
-      const slice = trades.slice(i, i + batchSize)
+    for (let i = 0; i < trades.length; i += step) {
+      const slice = trades.slice(i, i + step)
       const values = []
       const tuples = slice.map((trade, j) => {
         const base = j * 6
@@ -73,9 +74,23 @@ class PgStorage {
     }
 
     const batches = PgStorage.buildInsertBatches(trades, config.pgBatchSize)
+    const client = await this.pool.connect()
 
-    for (const batch of batches) {
-      await this.pool.query(batch.text, batch.values)
+    try {
+      await client.query('BEGIN')
+      for (const batch of batches) {
+        await client.query(batch.text, batch.values)
+      }
+      await client.query('COMMIT')
+    } catch (err) {
+      try {
+        await client.query('ROLLBACK')
+      } catch (_rollbackErr) {
+        // ignore rollback failure; surface the original error
+      }
+      throw err
+    } finally {
+      client.release()
     }
   }
 
