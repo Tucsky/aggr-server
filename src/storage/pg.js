@@ -10,6 +10,26 @@ class PgStorage {
     this.pool = null
   }
 
+  async connect() {
+    if (!this.pool) {
+      this.pool = new Pool({
+        host: config.pgHost,
+        port: config.pgPort,
+        user: config.pgUser,
+        password: config.pgPassword,
+        database: config.pgDatabase
+      })
+    }
+
+    // one statement per query(): continuous-aggregate DDL cannot run inside
+    // the implicit transaction node-postgres wraps multi-statement strings in
+    for (const statement of PgStorage.SCHEMA_STATEMENTS) {
+      await this.pool.query(statement)
+    }
+
+    console.log(`[storage/${this.name}] schema ready on ${config.pgDatabase}`)
+  }
+
   static mapTradeValues(trade) {
     return [
       new Date(trade.timestamp),
@@ -48,5 +68,53 @@ class PgStorage {
     return { format: this.format, results: [] }
   }
 }
+
+PgStorage.SCHEMA_STATEMENTS = [
+  'CREATE EXTENSION IF NOT EXISTS timescaledb',
+
+  `CREATE TABLE IF NOT EXISTS trades (
+    time        TIMESTAMPTZ      NOT NULL,
+    market      TEXT             NOT NULL,
+    price       DOUBLE PRECISION NOT NULL,
+    size        DOUBLE PRECISION NOT NULL,
+    side        SMALLINT         NOT NULL,
+    liquidation BOOLEAN          NOT NULL DEFAULT false
+  )`,
+
+  'SELECT create_hypertable(\'trades\', \'time\', if_not_exists => TRUE)',
+
+  'CREATE INDEX IF NOT EXISTS trades_market_time_idx ON trades (market, time DESC)',
+
+  `CREATE MATERIALIZED VIEW IF NOT EXISTS trades_1m
+    WITH (timescaledb.continuous) AS
+    SELECT
+      time_bucket('1 minute', time) AS time,
+      market,
+      first(price, time) AS open,
+      max(price)         AS high,
+      min(price)         AS low,
+      last(price, time)  AS close,
+      sum(size) FILTER (WHERE side = 1) AS vbuy,
+      sum(size) FILTER (WHERE side = 2) AS vsell,
+      count(*)  FILTER (WHERE side = 1) AS cbuy,
+      count(*)  FILTER (WHERE side = 2) AS csell,
+      sum(size) FILTER (WHERE liquidation AND side = 1) AS lbuy,
+      sum(size) FILTER (WHERE liquidation AND side = 2) AS lsell
+    FROM trades
+    GROUP BY 1, 2
+    WITH NO DATA`,
+
+  `SELECT add_continuous_aggregate_policy('trades_1m',
+    start_offset => INTERVAL '10 minutes',
+    end_offset   => INTERVAL '1 minute',
+    schedule_interval => INTERVAL '1 minute',
+    if_not_exists => TRUE)`,
+
+  'ALTER TABLE trades SET (timescaledb.compress, timescaledb.compress_segmentby = \'market\')',
+
+  'SELECT add_compression_policy(\'trades\', INTERVAL \'1 day\', if_not_exists => TRUE)',
+
+  'SELECT add_retention_policy(\'trades\', INTERVAL \'30 days\', if_not_exists => TRUE)'
+]
 
 module.exports = PgStorage

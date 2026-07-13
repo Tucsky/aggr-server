@@ -1,0 +1,8 @@
+services:
+  timescale:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: significant_trades
+    ports:
+      - '5432:5432'
