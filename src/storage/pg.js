@@ -19,6 +19,10 @@ class PgStorage {
         password: config.pgPassword,
         database: config.pgDatabase
       })
+
+      this.pool.on('error', err => {
+        console.error(`[storage/${this.name}] idle pool client error`, err)
+      })
     }
 
     // one statement per query(): continuous-aggregate DDL cannot run inside
@@ -61,6 +65,18 @@ class PgStorage {
     }
 
     return batches
+  }
+
+  async save(trades) {
+    if (!trades || !trades.length) {
+      return
+    }
+
+    const batches = PgStorage.buildInsertBatches(trades, config.pgBatchSize)
+
+    for (const batch of batches) {
+      await this.pool.query(batch.text, batch.values)
+    }
   }
 
   async fetch() {
