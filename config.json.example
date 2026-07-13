@@ -41,8 +41,15 @@
   "backupInterval": 5000,
   "collect": true,
   "storage": [
-    "files"
+    "files",
+    "pg"
   ],
   "origin": ".*",
-  "filesLocation": "./data"
+  "filesLocation": "./data",
+  "pgHost": "localhost",
+  "pgPort": 5432,
+  "pgUser": "postgres",
+  "pgPassword": "postgres",
+  "pgDatabase": "significant_trades",
+  "pgBatchSize": 5000
 }
