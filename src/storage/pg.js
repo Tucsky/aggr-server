@@ -102,7 +102,7 @@ PgStorage.SCHEMA_STATEMENTS = [
   'CREATE INDEX IF NOT EXISTS trades_market_time_idx ON trades (market, time DESC)',
 
   `CREATE MATERIALIZED VIEW IF NOT EXISTS trades_1m
-    WITH (timescaledb.continuous) AS
+    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
     SELECT
       time_bucket('1 minute', time) AS time,
       market,
@@ -125,6 +125,11 @@ PgStorage.SCHEMA_STATEMENTS = [
     end_offset   => INTERVAL '1 minute',
     schedule_interval => INTERVAL '1 minute',
     if_not_exists => TRUE)`,
+
+  // CREATE MATERIALIZED VIEW IF NOT EXISTS is a no-op on an already-existing
+  // view, so this converges already-deployed databases onto real-time
+  // aggregation too; harmless no-op on a freshly created view
+  'ALTER MATERIALIZED VIEW trades_1m SET (timescaledb.materialized_only = false)',
 
   'ALTER TABLE trades SET (timescaledb.compress, timescaledb.compress_segmentby = \'market\')',
 

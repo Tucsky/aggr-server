@@ -16,20 +16,21 @@
 > over the run; `trades` rows rose from 609 → 2314 → 2585 → 3586 across repeated
 > queries; `trades_1m` returned a materialized bucket
 > (`2026-07-13 07:52:00+00, open 63001.73, high 63001.73, low 62976.73,
-> close 62976.73, vbuy 3.65, vsell 7.61`) with sane BTC O/H/L/C. One correction to
-> this spec found during verification: on TimescaleDB 2.28.2, a continuous
-> aggregate created via `CREATE MATERIALIZED VIEW ... WITH (timescaledb.continuous)
-> AS ... WITH NO DATA` (exactly as `pg.js`'s `SCHEMA_STATEMENTS` does, with no
-> explicit `materialized_only` option) comes up with **`materialized_only = true`**,
-> not `false` as this doc originally claimed below — verified empirically by
-> inspecting `timescaledb_information.continuous_aggregates` and by creating a
-> throwaway cagg with the same `WITH NO DATA` shape. Real-time aggregation is
-> therefore **off**: the currently-forming 1-minute bucket is not queryable until
-> the `add_continuous_aggregate_policy` job (schedule + end_offset both 1 minute)
-> materializes it, giving up to ~1-2 minutes of latency on the newest bar. See the
-> "Real-time aggregation" bullet below, which is now out of date — either add
-> `WITH (timescaledb.continuous, timescaledb.materialized_only = false)` to the
-> `CREATE MATERIALIZED VIEW` statement or accept the latency, as a follow-up.
+> close 62976.73, vbuy 3.65, vsell 7.61`) with sane BTC O/H/L/C.
+>
+> **Follow-up (2026-07-13, Task 5 fix):** on TimescaleDB 2.13+ (confirmed on
+> 2.28.2), `materialized_only` defaults to `true`, so real-time aggregation is
+> **not** on by default as an earlier draft of this doc claimed — a continuous
+> aggregate created via plain `CREATE MATERIALIZED VIEW ... WITH
+> (timescaledb.continuous) AS ... WITH NO DATA` comes up with the forming bucket
+> hidden until the refresh policy materializes it. `pg.js`'s `SCHEMA_STATEMENTS`
+> now sets `timescaledb.materialized_only = false` explicitly in the `CREATE
+> MATERIALIZED VIEW` options, plus a follow-up `ALTER MATERIALIZED VIEW trades_1m
+> SET (timescaledb.materialized_only = false)` statement so already-deployed
+> databases (where `CREATE ... IF NOT EXISTS` is a no-op) converge too. Verified
+> empirically: `SELECT view_name, materialized_only FROM
+> timescaledb_information.continuous_aggregates` now returns `trades_1m | f`, and
+> the forming 1-minute bucket is served live.
 
 ## Goal
 
@@ -103,7 +104,7 @@ CREATE INDEX IF NOT EXISTS trades_market_time_idx ON trades (market, time DESC);
 
 -- 1m OHLCV continuous aggregate (add 5m/1h/… as more views)
 CREATE MATERIALIZED VIEW IF NOT EXISTS trades_1m
-WITH (timescaledb.continuous) AS
+WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
     time_bucket('1 minute', time) AS time,
     market,
@@ -126,13 +127,21 @@ SELECT add_continuous_aggregate_policy('trades_1m',
     end_offset   => INTERVAL '1 minute',
     schedule_interval => INTERVAL '1 minute',
     if_not_exists => TRUE);
+
+-- CREATE MATERIALIZED VIEW IF NOT EXISTS is a no-op on an already-existing
+-- view, so already-deployed databases need this ALTER to converge onto
+-- real-time aggregation too; harmless no-op on a freshly created view
+ALTER MATERIALIZED VIEW trades_1m SET (timescaledb.materialized_only = false);
 ```
 
-- **Real-time aggregation** is on by default (`materialized_only = false`), so the
-  forming, not-yet-materialized bucket is served live — no extra DDL needed.
-  **Correction (2026-07-13, Task 5 verification):** false on TimescaleDB 2.28.2 —
-  the `WITH NO DATA` cagg created by this exact DDL comes up with
-  `materialized_only = true`. See the status-line note above.
+- **Real-time aggregation** must be enabled **explicitly**: on TimescaleDB 2.13+
+  (confirmed on 2.28.2), `materialized_only` defaults to `true`, so a continuous
+  aggregate created without the option hides the forming, not-yet-materialized
+  bucket until the refresh policy runs. The DDL above sets
+  `timescaledb.materialized_only = false` in the `CREATE MATERIALIZED VIEW`
+  options and follows up with an `ALTER MATERIALIZED VIEW ... SET
+  (timescaledb.materialized_only = false)` so the forming bucket is served live,
+  both for fresh databases and already-deployed ones.
 - Bound raw storage with idempotent policies (both accept `if_not_exists => TRUE`):
   `add_compression_policy('trades', INTERVAL '1 day', if_not_exists => TRUE)` and
   `add_retention_policy('trades', …, if_not_exists => TRUE)` sized to how much raw
@@ -167,7 +176,8 @@ are documented with mechanism and upgrade path in
    returns O/H/L/C that match a spot-check against the exchange and against the
    Option-B `bars_1m` table in `../aggr-server`.
 3. Confirm the current (forming) 1m bar updates live via real-time aggregation.
-   **Result:** did not hold as specced — see the "Real-time aggregation" correction
-   above; the forming bar only appears after the ~1-2 minute-lagged refresh policy
-   materializes it, not live.
+   **Result:** confirmed — with `timescaledb.materialized_only = false` set
+   explicitly (both in `CREATE MATERIALIZED VIEW` and via the follow-up `ALTER
+   MATERIALIZED VIEW`), `timescaledb_information.continuous_aggregates` reports
+   `trades_1m | f` and the forming bucket is served live.
 4. Confirm compression/retention policies fire and raw-trade volume stays bounded.
