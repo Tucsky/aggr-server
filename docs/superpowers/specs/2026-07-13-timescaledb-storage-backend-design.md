@@ -15,14 +15,43 @@ as the **single source of truth**, removing InfluxDB. Downstream `weaver` reads
 
 Keep the new backend dumb; push the OHLCV work into TimescaleDB.
 
+### Runtime trade shape (verified against the fork's source)
+
+`save(trades)` receives an array of trade **objects** (not the array form that
+`groupTrades()` produces) straight off `server.js`'s in-memory chunk
+(`server.js:788`):
+
+`{ exchange, pair, timestamp (ms), price, size, side, liquidation? }`
+
+Two facts correct the naive reading of `typedef.js`:
+
+- **`side` is the string `'buy'` / `'sell'`**, emitted by every adapter
+  (e.g. `binance.js:94`). The `typedef.js` "1 for buy, 2 for sell" comment is
+  aspirational — `save()` must encode the string, not assume a number.
+- **There is no exchange trade ID** on the object — dedup by a stable key is not
+  possible without touching every adapter (see known-limitations note).
+
 ### 1. `src/storage/pg.js`
 A thin backend modeled on `files.js` (raw passthrough), not on `influx.js`:
 
 - `constructor()` → `this.name = 'pg'`, `this.format = 'point'`.
-- `connect()` → create a `pg` Pool; ensure schema (hypertable + continuous
-  aggregates + policies) exists, idempotently.
-- `save(trades)` → **bulk INSERT** raw trades into the `trades` hypertable
-  (batched; use `COPY` or multi-row insert). No bucketing in JS.
+- `connect()` → create a `pg` Pool; ensure schema (hypertable + index +
+  continuous aggregate + policies) exists, idempotently (every DDL uses
+  `IF NOT EXISTS` / `if_not_exists => TRUE`, so `connect()` is safely re-runnable).
+- `save(trades)` → map each trade object to a row and **bulk INSERT** into the
+  `trades` hypertable. No bucketing in JS. Details:
+  - `time` ← `to_timestamp(trade.timestamp / 1000)` (ms → `TIMESTAMPTZ`).
+  - `market` ← `trade.exchange + ':' + trade.pair`.
+  - `side` ← `trade.side === 'buy' ? 1 : 2`.
+  - `liquidation` ← `!!trade.liquidation`.
+  - Emit a single multi-row `INSERT INTO trades(time,market,price,size,side,
+    liquidation) VALUES (...)`, **chunked into batches of `pgBatchSize`**
+    (default 5000) to stay under Postgres' bound-parameter cap. Plain `pg`
+    package only — no `COPY` / `pg-copy-streams` unless throughput later demands it.
+  - **On error, let the promise reject** — do not swallow. `server.js`'s
+    `backupTrades` already `.catch(log)`s, so the failed 5s chunk is dropped (same
+    exposure as `influx.js`). No in-memory retry buffer in v1
+    (see known-limitations note).
 - `fetch({from,to,timeframe,markets})` → may be a **stub** initially: weaver reads
   Postgres directly and doesn't need aggr's `/historical`. Implement later only if
   aggr's own HTTP API must serve from Postgres (then also patch the hardcoded
@@ -38,10 +67,13 @@ CREATE TABLE IF NOT EXISTS trades (
     market      TEXT             NOT NULL,   -- exchange:pair
     price       DOUBLE PRECISION NOT NULL,
     size        DOUBLE PRECISION NOT NULL,
-    side        SMALLINT         NOT NULL,   -- 1=buy, 2=sell
+    side        SMALLINT         NOT NULL,   -- 1=buy, 2=sell (mapped in save())
     liquidation BOOLEAN          NOT NULL DEFAULT false
 );
 SELECT create_hypertable('trades', 'time', if_not_exists => TRUE);
+
+-- accelerates the aggregate's GROUP BY market and any market-scoped reads
+CREATE INDEX IF NOT EXISTS trades_market_time_idx ON trades (market, time DESC);
 
 -- 1m OHLCV continuous aggregate (add 5m/1h/… as more views)
 CREATE MATERIALIZED VIEW IF NOT EXISTS trades_1m
@@ -66,17 +98,33 @@ WITH NO DATA;
 SELECT add_continuous_aggregate_policy('trades_1m',
     start_offset => INTERVAL '10 minutes',
     end_offset   => INTERVAL '1 minute',
-    schedule_interval => INTERVAL '1 minute');
+    schedule_interval => INTERVAL '1 minute',
+    if_not_exists => TRUE);
 ```
 
-- Enable **real-time aggregation** on the view so the forming bucket is served live.
-- Bound raw storage: `add_compression_policy('trades', INTERVAL '1 day')` and a
-  `add_retention_policy('trades', …)` sized to how much raw history is worth
-  keeping (aggregates persist independently).
+- **Real-time aggregation** is on by default (`materialized_only = false`), so the
+  forming, not-yet-materialized bucket is served live — no extra DDL needed.
+- Bound raw storage with idempotent policies (both accept `if_not_exists => TRUE`):
+  `add_compression_policy('trades', INTERVAL '1 day', if_not_exists => TRUE)` and
+  `add_retention_policy('trades', …, if_not_exists => TRUE)` sized to how much raw
+  history is worth keeping (aggregates persist independently).
 
 ### 3. Config (`src/config.js`)
 Add `pg*` keys mirroring the `influx*` ones: `pgHost/pgPort/pgUser/pgPassword/pgDatabase`,
 optional `pgBatchSize`. Select via `config.storage = ['pg']` (or `['files','pg']`).
+
+## Accepted v1 limitations
+
+Two correctness risks are **knowingly accepted** for v1 (the raw-trade approach
+exposes them where `influx.js` sidesteps them by overwriting whole buckets). Both
+are documented with mechanism and upgrade path in
+`../notes/timescaledb-backend-known-limitations.md`:
+
+1. **Reconnect recovery can double-count volume** — `recoverSinceLastTrade`
+   re-delivers post-gap trades; with no trade ID to dedup on, re-inserted rows
+   inflate the continuous aggregate.
+2. **A failed `save()` drops that 5s chunk** — `backupTrades` splices the chunk
+   before `save()` and only logs on failure.
 
 ## Out of scope / deferred decisions
 - Whether to keep serving aggr's `/historical` from Postgres (only if a consumer
