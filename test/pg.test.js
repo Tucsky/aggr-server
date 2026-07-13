@@ -5,7 +5,7 @@ const PgStorage = require('../src/storage/pg')
 test('constructor sets contract fields and no pool', () => {
   const s = new PgStorage()
   assert.equal(s.name, 'pg')
-  assert.equal(s.format, 'point')
+  assert.equal(s.format, 'trade')
   assert.equal(s.pool, null)
 })
 

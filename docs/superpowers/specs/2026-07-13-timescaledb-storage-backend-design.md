@@ -61,7 +61,13 @@ Two facts correct the naive reading of `typedef.js`:
 ### 1. `src/storage/pg.js`
 A thin backend modeled on `files.js` (raw passthrough), not on `influx.js`:
 
-- `constructor()` → `this.name = 'pg'`, `this.format = 'point'`.
+- `constructor()` → `this.name = 'pg'`, `this.format = 'trade'`. `format` only
+  selects which backend serves `GET /historical` (`server.js` picks the first
+  `format === 'point'` storage). Because `fetch()` is stubbed and weaver reads
+  Postgres directly, `pg` declares `'trade'` (like `files.js`) so an api-enabled
+  pg node returns an honest `501 "no compatible storage"` rather than an empty
+  `200` from the stub. Flip to `'point'` if/when `fetch()` is implemented to
+  serve `trades_1m`.
 - `connect()` → create a `pg` Pool; ensure schema (hypertable + index +
   continuous aggregate + policies) exists, idempotently (every DDL uses
   `IF NOT EXISTS` / `if_not_exists => TRUE`, so `connect()` is safely re-runnable).

@@ -6,7 +6,12 @@ const COLUMNS = 'time,market,price,size,side,liquidation'
 class PgStorage {
   constructor() {
     this.name = 'pg'
-    this.format = 'point'
+    // 'trade' (like files.js): pg is a raw-trade writer and does not serve
+    // aggr's GET /historical. Declaring 'point' would make an api-enabled pg
+    // node be selected for /historical and return an empty 200 from the
+    // stubbed fetch() instead of an honest 501. Flip to 'point' if fetch() is
+    // ever implemented to serve trades_1m.
+    this.format = 'trade'
     this.pool = null
   }
 
