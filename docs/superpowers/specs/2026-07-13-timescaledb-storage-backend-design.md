@@ -170,7 +170,11 @@ are documented with mechanism and upgrade path in
 - Backfill of historical data from the existing InfluxDB (one-off migration, separate task).
 - Multi-timeframe views beyond 1m — trivial to add as needed.
 
-## Verification (when implemented)
+## Verification
+
+Steps 1–3 were run during implementation (see the status note above); step 4
+(policies firing over days) is left to the deployment.
+
 1. Bring up a compose stack with `storage: ['pg']` + a TimescaleDB image.
 2. Confirm rows accumulate in `trades`; `SELECT * FROM trades_1m ORDER BY time DESC`
    returns O/H/L/C that match a spot-check against the exchange and against the
