@@ -143,6 +143,16 @@ const defaultConfig = {
   // prefix aggr retention policies with this (unused rp using that prefix get automaticaly removed)
   influxRetentionPrefix: 'aggr_',
 
+  // postgres/timescaledb server to use when storage is set to "pg"
+  pgHost: 'localhost',
+  pgPort: 5432,
+  pgUser: 'postgres',
+  pgPassword: 'postgres',
+  pgDatabase: 'significant_trades',
+
+  // max rows per multi-row INSERT (6 cols/row keeps params under 65535)
+  pgBatchSize: 5000,
+
   // create new text file every N ms when storage is set to "file" (default 1h)
   filesInterval: 3600000,
 

@@ -3,7 +3,7 @@
   "version": "1.2.1",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "start": "pm2-runtime ecosystem.config.js",
     "dev": "pm2-dev ecosystem.config.dev.yaml",
     "generateVapidKeys": "node scripts/web-push/generateVapidKeys",
@@ -34,6 +34,7 @@
     "influx": "^5.9.3",
     "jsoning": "^0.13.23",
     "pako": "^1.0.11",
+    "pg": "^8.22.0",
     "pm2": "^5.3.0",
     "protobufjs": "^7.5.4",
     "tx2": "^1.0.5",
