@@ -91,6 +91,13 @@ class Hyperliquid extends Exchange {
       return
     }
 
+    if (!api.ignoreWelcomeMessage) {
+      api.ignoreWelcomeMessage = {}
+    }
+
+    // the first trades message after subscribing replays the 30 latest trades
+    api.ignoreWelcomeMessage[pair] = true
+
     api.send(
       JSON.stringify({
         method: 'subscribe',
@@ -110,6 +117,10 @@ class Hyperliquid extends Exchange {
    * @param {string} pair
    */
   async unsubscribe(api, pair) {
+    if (api.ignoreWelcomeMessage) {
+      delete api.ignoreWelcomeMessage[pair]
+    }
+
     if (!(await super.unsubscribe.apply(this, arguments))) {
       return
     }
@@ -131,6 +142,13 @@ class Hyperliquid extends Exchange {
     const json = JSON.parse(event.data)
 
     if (json && json.channel === 'trades') {
+      const pair = json.data.length && json.data[0].coin
+
+      if (api.ignoreWelcomeMessage && api.ignoreWelcomeMessage[pair]) {
+        delete api.ignoreWelcomeMessage[pair]
+        return
+      }
+
       return this.emitTrades(
         api.id,
         json.data.map(trade => this.formatTrade(trade))
