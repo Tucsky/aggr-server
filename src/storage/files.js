@@ -126,7 +126,7 @@ class FilesStorage {
 
         if (config.filesGzipAfterUse) {
           try {
-            this.gzipFileAndRemoveRaw(path)
+            this.gzipFileAndRemoveRaw(path, true)
           } catch (error) {
             console.error(
               `[storage/${this.name}] failed to gzip & remove original file "${path}"`,
@@ -138,7 +138,16 @@ class FilesStorage {
     }
   }
 
-  gzipFileAndRemoveRaw(path) {
+  /**
+   * Gzip the raw file into `${rawPath}.gz` and remove the raw file.
+   *
+   * @param {string} path raw or .gz path
+   * @param {boolean} append add a gzip member to an existing .gz instead of replacing it. Needed when a
+   * stream closes: a row arriving after its period's file was already gzipped (late liquidations,
+   * recovered trades) reopens that period as a new raw file holding only the late rows, and replacing
+   * the .gz would wipe the whole archive. gunzip/zcat read concatenated members as one stream.
+   */
+  gzipFileAndRemoveRaw(path, append = false) {
     let rawPath = path
 
     if (/.gz$/.test(rawPath)) {
@@ -148,7 +157,9 @@ class FilesStorage {
     return new Promise(resolve => {
       fs.createReadStream(rawPath)
         .pipe(zlib.createGzip())
-        .pipe(fs.createWriteStream(`${rawPath}.gz`))
+        .pipe(
+          fs.createWriteStream(`${rawPath}.gz`, { flags: append ? 'a' : 'w' })
+        )
         .on('finish', () => {
           console.debug(`[storage/${this.name}] gziped ${rawPath}`)
           fs.unlink(rawPath, err => {
