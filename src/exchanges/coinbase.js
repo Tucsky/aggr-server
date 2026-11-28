@@ -1,7 +1,6 @@
 const Exchange = require('../exchange')
 const axios = require('axios')
 const { getHms, sleep } = require('../helper')
-const INTX_PAIR_REGEX = /-INTX$/
 
 class Coinbase extends Exchange {
   constructor() {
@@ -12,12 +11,14 @@ class Coinbase extends Exchange {
     this.endpoints = {
       PRODUCTS: [
         'https://api.coinbase.com/api/v3/brokerage/market/products?product_type=SPOT',
-        'https://api.coinbase.com/api/v3/brokerage/market/products?product_type=FUTURE&contract_expiry_type=PERPETUAL'
+        // US futures (venue cde), e.g. BIP-20DEC30-CDE "BTC Perp". INTX perps (*-PERP-INTX) stopped
+        // trading on Advanced Trade on 2026-10-01 (INTX moved to Deribit) and are no longer listed.
+        'https://api.coinbase.com/api/v3/brokerage/market/products?product_type=FUTURE'
       ]
     }
 
     this.url = pair => {
-      if (INTX_PAIR_REGEX.test(pair)) {
+      if (this.isFuture(pair)) {
         return 'wss://advanced-trade-ws.coinbase.com'
       }
 
@@ -25,10 +26,21 @@ class Coinbase extends Exchange {
     }
   }
 
+  /**
+   * Futures only trade on Advanced Trade (websocket and REST); spot uses the Exchange feed.
+   * @param {string} pair
+   */
+  isFuture(pair) {
+    return !!(this.types && this.types[pair] === 'future')
+  }
+
   formatProducts(response) {
     const products = []
+    const types = {}
+    // contract size of futures (BIP = 0.01 BTC): trade sizes are in contracts
+    const specs = {}
 
-    const [spotResponse, perpResponse] = response
+    const [spotResponse, futureResponse] = response
 
     if (spotResponse && spotResponse.products && spotResponse.products.length) {
       for (const product of spotResponse.products) {
@@ -45,14 +57,31 @@ class Coinbase extends Exchange {
       }
     }
 
-    if (perpResponse && perpResponse.products && perpResponse.products.length) {
-      for (const product of perpResponse.products) {
+    if (
+      futureResponse &&
+      futureResponse.products &&
+      futureResponse.products.length
+    ) {
+      for (const product of futureResponse.products) {
+        if (product.trading_disabled) {
+          continue
+        }
+
+        const contractSize = +(
+          product.future_product_details &&
+          product.future_product_details.contract_size
+        )
+
         products.push(product.product_id)
+        types[product.product_id] = 'future'
+        specs[product.product_id] = contractSize > 0 ? contractSize : 1
       }
     }
 
     return {
-      products
+      products,
+      types,
+      specs
     }
   }
 
@@ -66,12 +95,12 @@ class Coinbase extends Exchange {
       return
     }
 
-    const isIntx = INTX_PAIR_REGEX.test(pair)
+    const isFuture = this.isFuture(pair)
 
     api.send(
       JSON.stringify({
         type: 'subscribe',
-        ...(isIntx
+        ...(isFuture
           ? {
             channel: 'market_trades',
             product_ids: [pair]
@@ -82,7 +111,7 @@ class Coinbase extends Exchange {
       })
     )
 
-    if (isIntx) {
+    if (isFuture) {
       // this websocket api have a limit of about 10 messages per second.
       await sleep(100 * this.apis.length)
     }
@@ -98,12 +127,12 @@ class Coinbase extends Exchange {
       return
     }
 
-    const isIntx = INTX_PAIR_REGEX.test(pair)
+    const isFuture = this.isFuture(pair)
 
     api.send(
       JSON.stringify({
         type: 'unsubscribe',
-        ...(isIntx
+        ...(isFuture
           ? {
             channel: 'market_trades',
             product_ids: [pair]
@@ -114,7 +143,7 @@ class Coinbase extends Exchange {
       })
     )
 
-    if (isIntx) {
+    if (isFuture) {
       // this websocket api have a limit of about 10 messages per second.
       await sleep(100 * this.apis.length)
     }
@@ -153,14 +182,16 @@ class Coinbase extends Exchange {
       pair: pair,
       timestamp: +new Date(trade.time),
       price: +trade.price,
-      size: +trade.size,
+      // futures sizes are contracts: convert to base units
+      size: +trade.size * ((this.specs && this.specs[pair]) || 1),
+      // both feeds report the maker side (checked on BTC-USD: same side for the same trade ids)
       side: trade.side === 'buy' || trade.side === 'BUY' ? 'sell' : 'buy'
     }
   }
   async getMissingTrades(range, totalRecovered = 0) {
-    const isIntx = INTX_PAIR_REGEX.test(range.pair)
+    const isFuture = this.isFuture(range.pair)
     let endpoint
-    if (isIntx || !range.earliestTradeId) {
+    if (isFuture || !range.earliestTradeId) {
       endpoint = `https://api.coinbase.com/api/v3/brokerage/market/products/${range.pair
       }/ticker?limit=100&end=${Math.round(range.to / 1000)}&start=${Math.round(
         range.from / 1000
