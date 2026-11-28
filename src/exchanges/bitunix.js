@@ -1,4 +1,5 @@
 const Exchange = require('../exchange')
+const { sleep } = require('../helper')
 
 class Bitunix extends Exchange {
   constructor() {
@@ -52,6 +53,8 @@ class Bitunix extends Exchange {
         ]
       })
     )
+
+    await sleep(250 * this.apis.length)
   }
 
   /**
