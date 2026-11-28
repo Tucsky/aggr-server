@@ -17,9 +17,11 @@ class Bybit extends Exchange {
 
     this.endpoints = {
       PRODUCTS: [
+        // linear/inverse are paginated (default page 500, max 1000): without `limit` the linear list
+        // stopped at 500 of ~950 instruments and pairs like SOLUSDT never connected. Spot is not paginated.
         'https://api.bybit.com/v5/market/instruments-info?category=spot', // BTCUSDT -> BTCUSDT-SPOT
-        'https://api.bybit.com/v5/market/instruments-info?category=linear', // BTCUSDT, BTCPERP, BTC-03NOV23
-        'https://api.bybit.com/v5/market/instruments-info?category=inverse' // BTCUSD, BTCUSDH24
+        'https://api.bybit.com/v5/market/instruments-info?category=linear&limit=1000', // BTCUSDT, BTCPERP, BTC-03NOV23
+        'https://api.bybit.com/v5/market/instruments-info?category=inverse&limit=1000' // BTCUSD, BTCUSDH24
       ]
     }
 
@@ -42,6 +44,12 @@ class Bybit extends Exchange {
 
     for (let data of response) {
       const type = ['spot', 'linear', 'inverse'][response.indexOf(data)]
+
+      if (data.result.nextPageCursor) {
+        console.error(
+          `[${this.id}.formatProducts] ${type} instruments truncated at ${data.result.list.length} (more pages exist): pairs past this page won't connect`
+        )
+      }
 
       for (const product of data.result.list) {
         const symbol = `${product.symbol}${type === 'spot' ? '-SPOT' : ''}`
