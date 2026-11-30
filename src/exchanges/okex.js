@@ -283,12 +283,7 @@ class Okex extends Exchange {
       }
     }
 
-    // 1st page: trades before range.to (by timestamp), next pages: by tradeId
-    // paginating by timestamp skips the rest of a millisecond cut by the 100 trades limit
-    // (a sweep is many fills on the same ms, ~30% of the volume was lost that way)
-    const endpoint = range.afterTradeId
-      ? `https://www.okx.com/api/v5/market/history-trades?instId=${range.pair}&type=1&limit=100&after=${range.afterTradeId}`
-      : `https://www.okx.com/api/v5/market/history-trades?instId=${range.pair}&type=2&limit=100&after=${range.to}`
+    const endpoint = `https://www.okx.com/api/v5/market/history-trades?instId=${range.pair}&type=2&limit=100&after=${range.to}`
 
     try {
       const response = await this.retryWithDelay(
@@ -299,18 +294,13 @@ class Okex extends Exchange {
       )
 
       if (response.data.data.length) {
-        // by tradeId, every trade is older than the previous page (even on the same ms as range.to)
-        const byTradeId = !!range.afterTradeId
         const trades = response.data.data
           .filter(
             trade =>
               Number(trade.ts) > range.from &&
-              (byTradeId || Number(trade.ts) < range.to)
+              Number(trade.ts) < range.to
           )
           .map(trade => this.formatTrade(trade))
-
-        range.afterTradeId =
-          response.data.data[response.data.data.length - 1].tradeId
 
         if (trades.length) {
           this.emitTrades(null, trades)
