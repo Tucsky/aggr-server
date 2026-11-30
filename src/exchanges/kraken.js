@@ -7,6 +7,10 @@ class Kraken extends Exchange {
     super()
 
     this.id = 'KRAKEN'
+
+    // spot public Trades is limited per IP and per pair, ~1 call/s stays within it
+    // https://support.kraken.com/articles/206548367-what-are-the-api-rate-limits-
+    this.recoveryRequestDelay = 1000
     this.keepAliveIntervals = {}
 
     this.endpoints = {
@@ -213,6 +217,20 @@ class Kraken extends Exchange {
     return axios
       .get(endpoint)
       .then(response => {
+        // errors (rate limit included) may come in the body of a HTTP 200
+        // spot: { error: ['EAPI:Rate limit exceeded'] }, futures: { result: 'error', error: 'apiLimitExceeded' }
+        const apiError = isFutures
+          ? response.data.result === 'error' && response.data.error
+          : response.data.error &&
+            response.data.error.length &&
+            response.data.error.join(', ')
+
+        if (apiError) {
+          const error = new Error(apiError)
+          error.response = response
+          throw error
+        }
+
         let raw
 
         if (isFutures) {
@@ -265,12 +283,7 @@ class Kraken extends Exchange {
 
         return totalRecovered
       })
-      .catch(err => {
-        console.error(
-          `Failed to get historical trades on ${range.pair}`,
-          err.message
-        )
-      })
+      .catch(err => this.handleMissingTradesError(err, range, totalRecovered))
   }
 }
 

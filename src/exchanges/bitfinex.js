@@ -7,6 +7,12 @@ class Bitfinex extends Exchange {
     super()
 
     this.id = 'BITFINEX'
+
+    // GET /v2/trades/{symbol}/hist: 15 req/min per IP, exceeding it blocks the IP for 60s
+    // https://docs.bitfinex.com/reference/rest-public-trades
+    // https://docs.bitfinex.com/docs/requirements-and-limitations
+    this.recoveryRequestDelay = 60000 / 15
+    this.recoveryRateLimitBackoff = 60000
     this.channels = {}
     this.prices = {}
 
@@ -190,9 +196,13 @@ class Bitfinex extends Exchange {
   getMissingTrades(range, totalRecovered = 0) {
     const startTime = range.from
 
+    // max limit is 10000 (https://docs.bitfinex.com/reference/rest-public-trades)
+    // larger pages = fewer requests against the 15 req/min limit
+    const limit = 10000
+
     const endpoint = `https://api-pub.bitfinex.com/v2/trades/Symbol/hist?symbol=${
       't' + range.pair
-    }&start=${startTime + 1}&end=${range.to}&limit=1000&sort=1`
+    }&start=${startTime + 1}&end=${range.to}&limit=${limit}&sort=1`
 
     return axios
       .get(endpoint)
@@ -209,7 +219,7 @@ class Bitfinex extends Exchange {
 
           const remainingMissingTime = range.to - range.from
 
-          if (remainingMissingTime > 1000 && trades.length >= 1000) {
+          if (remainingMissingTime > 1000 && trades.length >= limit) {
             console.log(
               `[${this.id}.recoverMissingTrades] +${trades.length} ${
                 range.pair
@@ -229,14 +239,7 @@ class Bitfinex extends Exchange {
 
         return totalRecovered
       })
-      .catch(err => {
-        console.error(
-          `[${this.id}] failed to get missing trades on ${range.pair}`,
-          err.message
-        )
-
-        return totalRecovered
-      })
+      .catch(err => this.handleMissingTradesError(err, range, totalRecovered))
   }
 
   onApiCreated(api) {

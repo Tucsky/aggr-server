@@ -275,11 +275,7 @@ class Coinbase extends Exchange {
         }
       }
     } catch (err) {
-      console.error(
-        `[${this.id}] failed to get missing trades on ${range.pair}`,
-        err.message
-      )
-      return totalRecovered
+      return this.handleMissingTradesError(err, range, totalRecovered)
     }
   }
 }

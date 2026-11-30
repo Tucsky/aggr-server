@@ -83,8 +83,27 @@ const defaultConfig = {
   // for 1000 hit/min = 17m, 21s
   reconnectionThreshold: 3600000,
 
-  // delay between each recovery requests of a same pair (default 250ms)
+  // Recovery requests to a given exchange are spaced by
+  //   (recoveryRequestDelays[EXCHANGE] ?? exchange default ?? recoveryRequestDelay) * recoveryProcessesPerIp
+  // Exchange defaults (see `recoveryRequestDelay` in src/exchanges/*.js) are the delay a single process
+  // needs to stay within the exchange's documented per-IP limit.
+
+  // fallback delay for exchanges without a documented default (default 250ms)
   recoveryRequestDelay: 250,
+
+  // per-exchange override of the single-process delay, ex: { "BITFINEX": 4000 }
+  recoveryRequestDelays: {},
+
+  // number of collector processes sharing this machine's public IP
+  // (each process then only uses its share of the exchange's per-IP rate limit)
+  recoveryProcessesPerIp: 2,
+
+  // how many times a range is put back in the recovery queue after hitting a rate limit (429/418)
+  // before being dropped
+  recoveryMaxRetries: 3,
+
+  // minimum backoff after a rate limit, doubled on each retry (Retry-After header wins if longer)
+  recoveryRateLimitBackoff: 60000,
 
   // bypass origin restriction for given ips (comma separated)
   whitelist: [],

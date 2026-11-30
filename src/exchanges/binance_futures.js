@@ -8,6 +8,11 @@ class BinanceFutures extends Exchange {
     super()
 
     this.id = 'BINANCE_FUTURES'
+
+    // aggTrades weight is 20, IP limit is 2400 weight/min on each of fapi and dapi (exchangeInfo rateLimits)
+    // https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Compressed-Aggregate-Trades-List
+    // https://developers.binance.com/docs/derivatives/coin-margined-futures/market-data/rest-api/Compressed-Aggregate-Trades-List
+    this.recoveryRequestDelay = 60000 / (2400 / 20)
     this.lastSubscriptionId = 0
     this.subscriptions = {}
 
@@ -207,8 +212,13 @@ class BinanceFutures extends Exchange {
   }
 
   getMissingTrades(range, totalRecovered = 0) {
-    const startTime = range.from
-    let endpoint = `?symbol=${range.pair.toUpperCase()}&startTime=${startTime + 1}&endTime=${range.to}&limit=1000`
+    const limit = 1000
+    const startTime = range.from + 1
+
+    // startTime and endTime must be less than 1 hour apart (both inclusive)
+    const endTime = Math.min(range.to, startTime + 1000 * 60 * 60 - 1)
+
+    let endpoint = `?symbol=${range.pair.toUpperCase()}&startTime=${startTime}&endTime=${endTime}&limit=${limit}`
 
     if (this.dapi[range.pair]) {
       endpoint = 'https://dapi.binance.com/dapi/v1/aggTrades' + endpoint
@@ -219,50 +229,57 @@ class BinanceFutures extends Exchange {
     return axios
       .get(endpoint)
       .then(response => {
-        if (response.data.length) {
-          const trades = response.data
-            .filter(trade => trade.T > range.from && trade.T < range.to)
-            .map(trade => ({
-              ...this.formatTrade(trade, range.pair),
-              count: trade.l - trade.f + 1
-            }))
+        const trades = response.data
+          .filter(trade => trade.T > range.from && trade.T < range.to)
+          .map(trade => ({
+            ...this.formatTrade(trade, range.pair),
+            count: trade.l - trade.f + 1
+          }))
 
-          if (trades.length) {
-            this.emitTrades(null, trades)
+        if (trades.length) {
+          this.emitTrades(null, trades)
 
-            totalRecovered += trades.length
-            range.from = trades[trades.length - 1].timestamp
-          }
-
-          const remainingMissingTime = range.to - range.from
-
-          if (trades.length) {
-            console.log(
-              `[${this.id}.recoverMissingTrades] +${trades.length} ${range.pair
-              } ... but theres more (${getHms(remainingMissingTime)} remaining)`
-            )
-
-            return this.waitBeforeContinueRecovery().then(() =>
-              this.getMissingTrades(range, totalRecovered)
-            )
-          } else {
-            console.log(
-              `[${this.id}.recoverMissingTrades] +${trades.length} ${range.pair
-              } (${getHms(remainingMissingTime)} remaining)`
-            )
-          }
+          totalRecovered += trades.length
+          range.from = trades[trades.length - 1].timestamp
         }
 
-        return totalRecovered
-      })
-      .catch(err => {
-        console.error(
-          `[${this.id}] failed to get missing trades on ${range.pair}`,
-          err.message
+        const isFullPage = response.data.length >= limit
+
+        if (isFullPage) {
+          // always move forward, even if the whole page got filtered out
+          range.from = Math.max(
+            range.from,
+            response.data[response.data.length - 1].T
+          )
+        } else {
+          // this window is exhausted, move on to the next one (if range is longer than 1h)
+          range.from = Math.max(range.from, endTime)
+        }
+
+        const remainingMissingTime = range.to - range.from
+
+        if (
+          remainingMissingTime > 1000 &&
+          (isFullPage || endTime < range.to)
+        ) {
+          console.log(
+            `[${this.id}.recoverMissingTrades] +${trades.length} ${range.pair
+            } ... but theres more (${getHms(remainingMissingTime)} remaining)`
+          )
+
+          return this.waitBeforeContinueRecovery().then(() =>
+            this.getMissingTrades(range, totalRecovered)
+          )
+        }
+
+        console.log(
+          `[${this.id}.recoverMissingTrades] +${trades.length} ${range.pair
+          } (${getHms(remainingMissingTime)} remaining)`
         )
 
         return totalRecovered
       })
+      .catch(err => this.handleMissingTradesError(err, range, totalRecovered))
   }
 
   openLiquidationApi(api) {

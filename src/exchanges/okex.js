@@ -254,6 +254,8 @@ class Okex extends Exchange {
       }
 
       range.to = +liquidations[liquidations.length - 1].ts
+
+      await this.waitBeforeContinueRecovery()
     }
   }
 
@@ -326,11 +328,7 @@ class Okex extends Exchange {
 
       return totalRecovered
     } catch (err) {
-      console.error(
-        `[${this.id}] failed to get missing trades on ${range.pair} after retries:`,
-        err.message
-      )
-      return totalRecovered
+      return this.handleMissingTradesError(err, range, totalRecovered)
     }
   }
 
@@ -346,7 +344,8 @@ class Okex extends Exchange {
     try {
       return await fn()
     } catch (err) {
-      if (retries > 0) {
+      // rate limits are handled by Exchange.recoverNextRange (backoff + requeue)
+      if (retries > 0 && !this.isRateLimitError(err)) {
         console.warn(
           `[${this.id}] Retrying with delay (${range.pair || 'unknown pair'}) attempt ${multiplier
           }...`

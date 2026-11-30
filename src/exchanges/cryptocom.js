@@ -170,14 +170,7 @@ class CryptoCom extends Exchange {
 
         return totalRecovered
       })
-      .catch(err => {
-        console.error(
-          `[${this.id}] failed to get missing trades on ${range.pair}`,
-          err.message
-        )
-
-        return totalRecovered
-      })
+      .catch(err => this.handleMissingTradesError(err, range, totalRecovered))
   }
 }
 

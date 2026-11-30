@@ -564,13 +564,25 @@ class Exchange extends EventEmitter {
       return
     }
 
+    recovering[this.id] = true
+
+    // space requests out (also covers the first range after the queue went idle)
+    // and honor any rate limit backoff
+    await this.waitForNextRecoveryRequest()
+
     const range = this.recoveryRanges.shift()
 
-    const originalRange = {
-      from: range.from,
-      to: range.to
+    if (typeof range.originalFrom === 'undefined') {
+      // remember the range as first registered, so requeued ranges keep track of the whole span
+      range.originalFrom = range.from
+      range.originalTo = range.to
     }
-    const missingTime = range.to - range.from
+
+    const originalRange = {
+      from: range.originalFrom,
+      to: range.originalTo
+    }
+    const missingTime = originalRange.to - originalRange.from
 
     console.log(
       `[${this.id}.recoverTrades] get missing trades for ${
@@ -580,13 +592,20 @@ class Exchange extends EventEmitter {
       )} blackout going from ${new Date(range.from)
         .toISOString()
         .split('T')
-        .pop()} to ${new Date(range.to).toISOString().split('T').pop()})`
+        .pop()} to ${new Date(range.to).toISOString().split('T').pop()}${
+        range.rateLimitRetries
+          ? `, retry #${range.rateLimitRetries} after rate limit`
+          : ''
+      })`
     )
 
-    recovering[this.id] = true
-
     try {
-      const recoveredCount = await this.getMissingTrades(range)
+      // include trades recovered before a rate limit interrupted this range
+      const recoveredCount =
+        ((await this.getMissingTrades(range)) || 0) +
+        (range.recoveredBeforeRateLimit || 0)
+
+      this.nextRecoveryRequestAt = Date.now() + this.getRecoveryRequestDelay()
 
       if (recoveredCount) {
         console.info(
@@ -632,10 +651,17 @@ class Exchange extends EventEmitter {
         }
       }
     } catch (error) {
-      console.error(
-        `[${this.id}.recoverTrades] something went wrong while recovering ${range.pair}'s missing trades`,
-        error.message
-      )
+      if (this.isRateLimitError(error)) {
+        this.onRecoveryRateLimited(range, error)
+      } else {
+        this.nextRecoveryRequestAt =
+          Date.now() + this.getRecoveryRequestDelay()
+
+        console.error(
+          `[${this.id}.recoverTrades] something went wrong while recovering ${range.pair}'s missing trades`,
+          error.message
+        )
+      }
     }
 
     if (!this.recoveryRanges.length) {
@@ -643,10 +669,56 @@ class Exchange extends EventEmitter {
 
       delete recovering[this.id]
     } else {
-      return this.waitBeforeContinueRecovery().then(() =>
-        this.recoverNextRange(true)
-      )
+      return this.recoverNextRange(true)
     }
+  }
+
+  /**
+   * Back off after a rate limit and put the unfinished range back at the front of the queue
+   * (range.from / range.to were already moved by getMissingTrades, so progress is kept)
+   * @param {{pair: string, from: number, to: number, rateLimitRetries?: number}} range
+   * @param {Error} error
+   */
+  onRecoveryRateLimited(range, error) {
+    range.rateLimitRetries = (range.rateLimitRetries || 0) + 1
+    range.recoveredBeforeRateLimit =
+      (range.recoveredBeforeRateLimit || 0) + (error.totalRecovered || 0)
+
+    const backoff = this.getRateLimitBackoff(error, range.rateLimitRetries)
+    const status = error.response ? error.response.status : 'n/a'
+    const progress = error.totalRecovered
+      ? ` after recovering ${error.totalRecovered} trades`
+      : ''
+
+    this.nextRecoveryRequestAt = Math.max(
+      this.nextRecoveryRequestAt || 0,
+      Date.now() + backoff
+    )
+
+    if (range.rateLimitRetries > config.recoveryMaxRetries) {
+      console.error(
+        `[${this.id}.recoverTrades] rate limited (HTTP ${status}) on ${
+          range.pair
+        }${progress}, giving up on this range after ${
+          range.rateLimitRetries - 1
+        } retries (${getHms(range.to - range.from)} left unrecovered from ${new Date(
+          range.from
+        ).toISOString()}). Pausing ${this.id} recovery for ${getHms(backoff)}`
+      )
+      return
+    }
+
+    console.warn(
+      `[${this.id}.recoverTrades] rate limited (HTTP ${status}) on ${
+        range.pair
+      }${progress}: ${error.message}. Pausing ${this.id} recovery for ${getHms(
+        backoff
+      )} then retrying (${range.rateLimitRetries}/${
+        config.recoveryMaxRetries
+      }, ${getHms(range.to - range.from)} remaining)`
+    )
+
+    this.recoveryRanges.unshift(range)
   }
 
   /**
@@ -1080,17 +1152,176 @@ class Exchange extends EventEmitter {
   }
 
   /**
+   * Delay between 2 recovery requests to this exchange, for this process
+   * @returns {number} ms
+   */
+  getRecoveryRequestDelay() {
+    const overrides = config.recoveryRequestDelays || {}
+    let delay = overrides[this.id]
+
+    if (typeof delay !== 'number') {
+      delay =
+        typeof this.recoveryRequestDelay === 'number'
+          ? this.recoveryRequestDelay
+          : config.recoveryRequestDelay
+    }
+
+    return (
+      Math.max(0, delay || 0) * Math.max(1, config.recoveryProcessesPerIp || 1)
+    )
+  }
+
+  /**
    * Wait between requests to prevent 429 HTTP errors, with optional backoff
    * @param {number} multiplier Multiplier for retry backoff (default: 1)
    * @returns {Promise<void>}
    */
   waitBeforeContinueRecovery(multiplier = 1) {
-    const delay = config.recoveryRequestDelay * multiplier
+    const delay = this.getRecoveryRequestDelay() * multiplier
     if (!delay) {
       return Promise.resolve()
     }
 
     return sleep(delay)
+  }
+
+  /**
+   * Wait until the next recovery request is allowed (request delay or rate limit backoff)
+   * @returns {Promise<void>}
+   */
+  waitForNextRecoveryRequest() {
+    const wait = (this.nextRecoveryRequestAt || 0) - Date.now()
+
+    if (wait <= 0) {
+      return Promise.resolve()
+    }
+
+    return sleep(wait)
+  }
+
+  /**
+   * Is the error a sign we are hitting the exchange's rate limit
+   * (HTTP 429/418, or a rate limit error in the body for exchanges answering 200/403)
+   * Override in exchange for specific cases
+   * @param {Error} error
+   * @returns {boolean}
+   */
+  isRateLimitError(error) {
+    if (!error) {
+      return false
+    }
+
+    if (error.rateLimited) {
+      return true
+    }
+
+    const response = error.response
+
+    if (response && (response.status === 429 || response.status === 418)) {
+      return true
+    }
+
+    let body = ''
+
+    if (response && typeof response.data !== 'undefined') {
+      try {
+        body =
+          typeof response.data === 'string'
+            ? response.data
+            : JSON.stringify(response.data)
+      } catch (_err) {
+        // ignore
+      }
+    }
+
+    return /ERR_RATE_LIMIT|ratelimit|rate limit|too many (requests|visits)|too frequent|apiLimitExceeded|EService: ?Throttled|"code":"50011"/i.test(
+      `${error.message || ''} ${body.slice(0, 1000)}`
+    )
+  }
+
+  /**
+   * Retry-After header in ms (0 if absent)
+   * @param {Error} error
+   * @returns {number}
+   */
+  getRetryAfter(error) {
+    const headers = error && error.response && error.response.headers
+
+    if (!headers) {
+      return 0
+    }
+
+    const value =
+      typeof headers.get === 'function'
+        ? headers.get('retry-after')
+        : headers['retry-after'] || headers['Retry-After']
+
+    if (value === null || typeof value === 'undefined' || value === '') {
+      return 0
+    }
+
+    if (!isNaN(+value)) {
+      return Math.max(0, +value * 1000)
+    }
+
+    const date = Date.parse(value)
+
+    if (!isNaN(date)) {
+      return Math.max(0, date - Date.now())
+    }
+
+    return 0
+  }
+
+  /**
+   * How long to pause recovery after a rate limit
+   * max(Retry-After, minimum backoff doubled on each attempt), never less than the minimum
+   * @param {Error} error
+   * @param {number} attempt 1 for the first rate limit of a range
+   * @returns {number} ms
+   */
+  getRateLimitBackoff(error, attempt = 1) {
+    const minimum = Math.max(
+      config.recoveryRateLimitBackoff || 0,
+      this.recoveryRateLimitBackoff || 0
+    )
+    const exponential = Math.min(
+      minimum * Math.pow(2, Math.max(0, attempt - 1)),
+      Math.max(minimum, 1000 * 60 * 30)
+    )
+
+    // small jitter so collectors sharing the IP don't resume in lockstep
+    return (
+      Math.max(this.getRetryAfter(error), exponential) +
+      Math.round(Math.random() * 0.1 * minimum)
+    )
+  }
+
+  /**
+   * For getMissingTrades' catch: rate limit errors are rethrown (with the number of trades recovered
+   * so far) so recoverNextRange can back off and requeue the range, other errors are logged
+   * and the range ends there.
+   * @param {Error} error
+   * @param {{pair: string}} range
+   * @param {number} totalRecovered
+   * @returns {number} totalRecovered
+   */
+  handleMissingTradesError(error, range, totalRecovered = 0) {
+    if (this.isRateLimitError(error)) {
+      if (typeof error.totalRecovered === 'undefined') {
+        // set by the deepest (last) page only, outer pages see the same error again
+        error.totalRecovered = totalRecovered
+      }
+
+      throw error
+    }
+
+    console.error(
+      `[${this.id}] failed to get missing trades on ${range.pair}`,
+      error.message
+    )
+
+    return totalRecovered
   }
 }
 

@@ -15,6 +15,11 @@ class Bybit extends Exchange {
 
     this.id = 'BYBIT'
 
+    // 600 req / 5s per IP (default 250ms recovery delay is well within it)
+    // exceeding it returns 403 "access too frequent" and requires waiting at least 10 minutes
+    // https://bybit-exchange.github.io/docs/v5/rate-limit
+    this.recoveryRateLimitBackoff = 1000 * 60 * 10
+
     this.endpoints = {
       PRODUCTS: [
         // linear/inverse are paginated (default page 500, max 1000): without `limit` the linear list
@@ -228,14 +233,7 @@ class Bybit extends Exchange {
 
         return totalRecovered
       })
-      .catch(err => {
-        console.error(
-          `[${this.id}] failed to get missing trades on ${range.pair}`,
-          err.message
-        )
-
-        return totalRecovered
-      })
+      .catch(err => this.handleMissingTradesError(err, range, totalRecovered))
   }
 
   onApiCreated(api) {

@@ -20,6 +20,13 @@ class Bitmart extends Exchange {
     this.id = 'BITMART'
 
     /**
+     * /spot/quotation/v3/trades: 15 times/2 sec per IP (429, then 418 IP block)
+     * https://developer-pro.bitmart.com/en/spot/#rate-limit
+     * @type {number}
+     */
+    this.recoveryRequestDelay = 150
+
+    /**
      * @type {object}
      */
     this.subscriptions = {}
@@ -252,14 +259,7 @@ class Bitmart extends Exchange {
 
         return totalRecovered
       })
-      .catch(err => {
-        console.error(
-          `[${this.id}] failed to get missing trades on ${range.pair}`,
-          err.message
-        )
-
-        return totalRecovered
-      })
+      .catch(err => this.handleMissingTradesError(err, range, totalRecovered))
   }
 
   onApiCreated(api) {

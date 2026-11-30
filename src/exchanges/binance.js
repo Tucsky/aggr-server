@@ -140,12 +140,7 @@ class Binance extends Exchange {
 
         return totalRecovered
       })
-      .catch(err => {
-        console.error(
-          `Failed to get historical trades on ${range.pair}`,
-          err.message
-        )
-      })
+      .catch(err => this.handleMissingTradesError(err, range, totalRecovered))
   }
 }
 
