@@ -303,8 +303,11 @@ module.exports.restoreConnections = async function () {
 
 /**
  * Save used connections into shared persistance
+ * @param {boolean} immediate
+ * @param {{[market: string]: number}} [timestamps] timestamp to persist per market instead of the live one
+ * (ex: timestamp of the last trade actually written to storage)
  */
-module.exports.saveConnections = async function (immediate = false) {
+module.exports.saveConnections = async function (immediate = false, timestamps) {
   if (!immediate) {
     if (saveConnectionsTimeout) {
       clearTimeout(saveConnectionsTimeout)
@@ -324,32 +327,69 @@ module.exports.saveConnections = async function (immediate = false) {
     return
   }
 
-  const persistance = await getConnectionsPersistance()
-
-  // only update connections in persistance which have been used in that instance
-  for (const market in connections) {
-    if (connections[market].timestamp) {
-      persistance[market] = cleanConnection(connections[market])
-    }
-  }
-
   const path = 'products/connections.json'
 
   await ensureDirectoryExists(path)
 
-  return new Promise(resolve => {
-    fs.writeFile(path, JSON.stringify(persistance), err => {
-      if (err) {
-        console.error(
-          `[connections] failed to persist connections to ${path}`,
-          err
-        )
-        resolve(false)
-      }
+  // the file is shared by every collector running from this folder:
+  // read, merge and write in one synchronous step (no other process' update lost in between)
+  // and write through a temporary file + rename (never leave a truncated file behind)
+  try {
+    let persistance = {}
 
-      resolve(true)
-    })
-  })
+    try {
+      persistance = JSON.parse(fs.readFileSync(path, 'utf8')) || {}
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        console.error(
+          '[connections] connection.json is unreadable, overwriting it',
+          error.message
+        )
+      }
+    }
+
+    // only update connections in persistance which have been used in that instance
+    for (const market in connections) {
+      const timestamp =
+        timestamps && typeof timestamps[market] !== 'undefined'
+          ? timestamps[market]
+          : connections[market].timestamp
+
+      if (timestamp) {
+        persistance[market] = cleanConnection({
+          ...connections[market],
+          timestamp
+        })
+      }
+    }
+
+    const tmpPath = `${path}.${process.pid}.tmp`
+    fs.writeFileSync(tmpPath, JSON.stringify(persistance))
+    fs.renameSync(tmpPath, path)
+
+    return true
+  } catch (error) {
+    console.error(
+      `[connections] failed to persist connections to ${path}`,
+      error
+    )
+
+    return false
+  }
+}
+
+/**
+ * Snapshot of each connection's last trade timestamp
+ * @returns {{[market: string]: number}}
+ */
+module.exports.getConnectionsTimestamps = function () {
+  const timestamps = {}
+
+  for (const market in connections) {
+    timestamps[market] = connections[market].timestamp
+  }
+
+  return timestamps
 }
 
 /**

@@ -20,7 +20,9 @@ const {
   restoreConnections,
   recovering,
   updateConnectionStats,
-  dumpConnections
+  dumpConnections,
+  saveConnections,
+  getConnectionsTimestamps
 } = require('./services/connections')
 
 class Server extends EventEmitter {
@@ -139,9 +141,18 @@ class Server extends EventEmitter {
       return Promise.resolve()
     }
 
+    // trades are pushed in chunk as connection timestamps are bumped (dispatchRawTrades)
+    // so once this chunk is written, storage holds every trade up to these timestamps
+    const writtenTimestamps =
+      !exitBackup && config.persistConnections
+        ? getConnectionsTimestamps()
+        : null
+
     const chunk = this.chunk
       .splice(0, this.chunk.length)
       .sort((a, b) => a.timestamp - b.timestamp)
+
+    let storageFailed = false
     // console.log(`[server] saving ${chunk.length} trades to storages`)
 
     return Promise.all(
@@ -161,11 +172,18 @@ class Server extends EventEmitter {
             }
           })
           .catch(err => {
+            storageFailed = true
             console.error(`[storage/${storage.name}] saving failure`, err)
           })
       })
     )
       .then(() => {
+        if (writtenTimestamps && !storageFailed) {
+          // keep persisted timestamps close to what is stored, so recovery after a hard stop
+          // doesn't refetch (and store twice) everything since the last connection event
+          saveConnections(true, writtenTimestamps)
+        }
+
         if (!exitBackup) {
           this.scheduleNextBackup()
         }
