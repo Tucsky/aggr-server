@@ -15,6 +15,9 @@ class FilesStorage {
     /** @type {{[timestamp: string]: {stream: fs.WriteStream, timestamp: number}}} */
     this.writableStreams = {}
 
+    /** @type {{[path: string]: Promise<void>}} gzip in progress per raw file */
+    this.pendingGzips = {}
+
     if (!config.filesInterval) {
       config.filesInterval = 3600000 // 1h file default
     }
@@ -78,10 +81,17 @@ class FilesStorage {
       )
     }
 
+    if (this.pendingGzips[path]) {
+      // late rows for a period being gzipped: reopening the raw file now would lose them (removed after gzip)
+      // and a 2nd gzip appending to the same .gz at the same time would corrupt it
+      await this.pendingGzips[path]
+    }
+
     const stream = fs.createWriteStream(path, { flags: 'a' })
 
     this.writableStreams[identifier + ts] = {
       timestamp: +ts,
+      lastWriteAt: Date.now(),
       stream
     }
 
@@ -103,11 +113,13 @@ class FilesStorage {
 
     for (let id in this.writableStreams) {
       // close 5 min (config.filesCloseAfter) after file expiration
+      // and once idle for as long (late rows keep using the same stream)
       if (
         now >
-        this.writableStreams[id].timestamp +
-          config.filesInterval +
-          config.filesCloseAfter
+          this.writableStreams[id].timestamp +
+            config.filesInterval +
+            config.filesCloseAfter &&
+        now - this.writableStreams[id].lastWriteAt > config.filesCloseAfter
       ) {
         const path = this.writableStreams[id].stream.path
 
@@ -126,7 +138,13 @@ class FilesStorage {
 
         if (config.filesGzipAfterUse) {
           try {
-            this.gzipFileAndRemoveRaw(path, true)
+            const gzip = this.gzipFileAndRemoveRaw(path, true)
+            this.pendingGzips[path] = gzip
+            gzip.then(() => {
+              if (this.pendingGzips[path] === gzip) {
+                delete this.pendingGzips[path]
+              }
+            })
           } catch (error) {
             console.error(
               `[storage/${this.name}] failed to gzip & remove original file "${path}"`,
@@ -156,6 +174,12 @@ class FilesStorage {
 
     return new Promise(resolve => {
       fs.createReadStream(rawPath)
+        .on('error', err => {
+          console.error(
+            `[storage/${this.name}] failed to read trade file ${rawPath} for compression\n\t${err.message}`
+          )
+          resolve()
+        })
         .pipe(zlib.createGzip())
         .pipe(
           fs.createWriteStream(`${rawPath}.gz`, { flags: append ? 'a' : 'w' })
@@ -176,6 +200,7 @@ class FilesStorage {
           console.debug(
             `[storage/${this.name}] error while removing/compressing trade file ${rawPath}\n\t${err.message}`
           )
+          resolve()
         })
     })
   }
@@ -236,6 +261,8 @@ class FilesStorage {
                   )
                   return resolve()
                 }
+
+                this.writableStreams[identifier + ts].lastWriteAt = Date.now()
 
                 const waitDrain = !stream.write(
                   output[identifier][ts].data,
