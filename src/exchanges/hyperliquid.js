@@ -1,6 +1,33 @@
 const Exchange = require('../exchange')
-const { readProducts, saveProducts } = require('../services/catalog')
+const {
+  readProducts,
+  saveProducts,
+  setHyperliquidSpotPairLabels
+} = require('../services/catalog')
 const axios = require('axios')
+
+function buildSpotPairLabels(spotMeta) {
+  const labels = {}
+
+  if (!spotMeta?.tokens?.length || !spotMeta?.universe?.length) {
+    return labels
+  }
+
+  for (const product of spotMeta.universe) {
+    if (product.isDelisted) {
+      continue
+    }
+
+    const base = spotMeta.tokens[product.tokens[0]]
+    const quote = spotMeta.tokens[product.tokens[1]]
+
+    if (base && quote) {
+      labels[product.name] = `${base.name}/${quote.name}`
+    }
+  }
+
+  return labels
+}
 
 class Hyperliquid extends Exchange {
   constructor() {
@@ -16,11 +43,9 @@ class Hyperliquid extends Exchange {
     return 'wss://api.hyperliquid.xyz/ws'
   }
 
-  // Custom getProducts implementation for POST API
   async getProducts(forceRefreshProducts = false) {
     let formatedProducts
 
-    // Load from cache if not forcing refresh
     if (!forceRefreshProducts) {
       try {
         formatedProducts = await readProducts(this.id)
@@ -29,27 +54,39 @@ class Hyperliquid extends Exchange {
       }
     }
 
-    // Fetch new products if no cache available
-    if (!formatedProducts) {
+    if (formatedProducts) {
+      if (formatedProducts.spotPairLabels) {
+        setHyperliquidSpotPairLabels(formatedProducts.spotPairLabels)
+      }
+    } else {
       try {
         console.log(`[${this.id}] fetching products via POST API`)
 
-        const response = await axios.post(
-          this.endpoints.PRODUCTS,
-          { type: 'meta' },
-          {
-            headers: { 'Content-Type': 'application/json' }
-          }
-        )
+        const [perpResponse, spotResponse] = await Promise.all([
+          axios.post(
+            this.endpoints.PRODUCTS,
+            { type: 'meta' },
+            { headers: { 'Content-Type': 'application/json' } }
+          ),
+          axios.post(
+            this.endpoints.PRODUCTS,
+            { type: 'spotMeta' },
+            { headers: { 'Content-Type': 'application/json' } }
+          )
+        ])
 
-        formatedProducts = this.formatProducts(response.data) || []
+        formatedProducts = this.formatProducts([
+          perpResponse.data,
+          spotResponse.data
+        ])
 
-        // Save to cache
+        if (formatedProducts?.spotPairLabels) {
+          setHyperliquidSpotPairLabels(formatedProducts.spotPairLabels)
+        }
+
         await saveProducts(this.id, formatedProducts)
         console.log(
-          `[${this.id}] saved ${
-            formatedProducts.products?.length || 0
-          } products`
+          `[${this.id}] saved ${formatedProducts.products?.length || 0} products`
         )
       } catch (error) {
         console.error(
@@ -60,7 +97,6 @@ class Hyperliquid extends Exchange {
       }
     }
 
-    // Set products to instance
     if (formatedProducts && formatedProducts.products) {
       this.products = formatedProducts.products
     }
@@ -68,24 +104,34 @@ class Hyperliquid extends Exchange {
     return this.products
   }
 
-  formatProducts(response) {
+  formatProducts(responses) {
     const products = []
+    const perpResponse = Array.isArray(responses) ? responses[0] : responses
+    const spotResponse = Array.isArray(responses) ? responses[1] : null
+    let spotPairLabels = {}
 
-    if (response && response.universe && response.universe.length) {
-      for (const product of response.universe) {
-        products.push(product.name)
+    if (perpResponse?.universe?.length) {
+      for (const product of perpResponse.universe) {
+        if (!product.isDelisted) {
+          products.push(product.name)
+        }
+      }
+    }
+
+    if (spotResponse?.universe?.length) {
+      spotPairLabels = buildSpotPairLabels(spotResponse)
+
+      for (const product of spotResponse.universe) {
+        if (!product.isDelisted) {
+          products.push(product.name)
+        }
       }
     }
 
     console.log(`[${this.id}] formatted ${products.length} products`)
-    return { products }
+    return { products, spotPairLabels }
   }
 
-  /**
-   * Sub
-   * @param {WebSocket} api
-   * @param {string} pair
-   */
   async subscribe(api, pair) {
     if (!(await super.subscribe.apply(this, arguments))) {
       return
@@ -111,11 +157,6 @@ class Hyperliquid extends Exchange {
     return true
   }
 
-  /**
-   * Sub
-   * @param {WebSocket} api
-   * @param {string} pair
-   */
   async unsubscribe(api, pair) {
     if (api.ignoreWelcomeMessage) {
       delete api.ignoreWelcomeMessage[pair]
@@ -165,6 +206,14 @@ class Hyperliquid extends Exchange {
       size: +trade.sz,
       side: trade.side === 'B' ? 'buy' : 'sell'
     }
+  }
+
+  onApiCreated(api) {
+    this.startKeepAlive(api, { method: 'ping' }, 20000)
+  }
+
+  onApiRemoved(api) {
+    this.stopKeepAlive(api)
   }
 }
 

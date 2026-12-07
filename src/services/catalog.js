@@ -50,6 +50,18 @@ const standardCurrencyPairLookup = new RegExp(
 
 require('../typedef')
 
+const HYPERLIQUID_SPOT_REGEX = /^@|\//
+
+let hyperliquidSpotPairLabels = {}
+
+module.exports.setHyperliquidSpotPairLabels = function (labels) {
+  hyperliquidSpotPairLabels = labels || {}
+}
+
+module.exports.getHyperliquidSpotPairLabels = function () {
+  return hyperliquidSpotPairLabels
+}
+
 module.exports.saveProducts = async function (exchangeId, data) {
   const path = 'products/' + exchangeId + '.json'
   const storage = {
@@ -98,6 +110,10 @@ module.exports.readProducts = async function (exchangeId) {
         }
 
         console.debug(`[${exchangeId}] using stored products`)
+
+        if (data.spotPairLabels) {
+          module.exports.setHyperliquidSpotPairLabels(data.spotPairLabels)
+        }
 
         resolve(data)
       } catch (error) {
@@ -182,10 +198,11 @@ module.exports.parseMarket = function (exchangeId, symbol, noStable = true) {
     type = 'future'
   } else if (
     exchangeId === 'BINANCE_FUTURES' ||
-    exchangeId === 'DYDX' ||
-    exchangeId === 'HYPERLIQUID'
+    exchangeId === 'DYDX'
   ) {
     type = 'perp'
+  } else if (exchangeId === 'HYPERLIQUID') {
+    type = HYPERLIQUID_SPOT_REGEX.test(symbol) ? 'spot' : 'perp'
   } else if (exchangeId === 'BITFINEX' && /F0$/.test(symbol)) {
     type = 'perp'
   } else if (exchangeId === 'HUOBI' && /_(CW|CQ|NW|NQ)$/.test(symbol)) {
@@ -238,6 +255,10 @@ module.exports.parseMarket = function (exchangeId, symbol, noStable = true) {
     localSymbol = localSymbol.replace(/_(\w+)-PERPETUAL/i, '$1')
   } else if (exchangeId === 'KUCOIN') {
     localSymbol = localSymbol.replace(/M$/, '')
+  } else if (exchangeId === 'HYPERLIQUID' && type === 'spot') {
+    if (hyperliquidSpotPairLabels[symbol]) {
+      localSymbol = hyperliquidSpotPairLabels[symbol]
+    }
   } else if (exchangeId === 'HYPERLIQUID') {
     localSymbol = localSymbol.replace(/^k/, '') + 'USD'
   } else if (exchangeId === 'PHEMEX') {
@@ -273,6 +294,36 @@ module.exports.parseMarket = function (exchangeId, symbol, noStable = true) {
       }
     }
   }
+  if (!match && exchangeId === 'HYPERLIQUID' && type === 'spot') {
+    const label = hyperliquidSpotPairLabels[symbol]
+
+    if (label && label.includes('/')) {
+      const [base, quote] = label.split('/')
+
+      return {
+        id,
+        base,
+        quote,
+        pair: symbol,
+        local: noStable ? stripStablePair(base + quote) : base + quote,
+        exchange: exchangeId,
+        type
+      }
+    }
+
+    if (HYPERLIQUID_SPOT_REGEX.test(symbol)) {
+      return {
+        id,
+        base: symbol,
+        quote: 'USDC',
+        pair: symbol,
+        local: symbol,
+        exchange: exchangeId,
+        type
+      }
+    }
+  }
+
   if (!match) {
     return null
   }
