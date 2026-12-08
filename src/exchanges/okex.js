@@ -20,7 +20,7 @@ class Okex extends Exchange {
     this.liquidationProducts = []
     this.liquidationProductsReferences = {}
 
-    this.url = 'wss://ws.okx.com:8443/ws/v5/public'
+    this.url = 'wss://ws.okx.com/ws/v5/public'
   }
 
   formatProducts(response) {
