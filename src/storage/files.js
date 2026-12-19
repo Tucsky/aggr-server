@@ -1,5 +1,6 @@
 const fs = require('fs')
 const zlib = require('zlib')
+const { pipeline } = require('stream/promises')
 const {
   groupTrades,
   ensureDirectoryExists,
@@ -15,7 +16,7 @@ class FilesStorage {
     /** @type {{[timestamp: string]: {stream: fs.WriteStream, timestamp: number}}} */
     this.writableStreams = {}
 
-    /** @type {{[path: string]: Promise<void>}} gzip in progress per raw file */
+    /** @type {{[path: string]: Promise<void>}} gzip or reopen in progress per raw file */
     this.pendingGzips = {}
 
     if (!config.filesInterval) {
@@ -87,6 +88,10 @@ class FilesStorage {
       await this.pendingGzips[path]
     }
 
+    if (config.filesGzipAfterUse) {
+      await this.trackPending(path, this.reopenArchive(path))
+    }
+
     const stream = fs.createWriteStream(path, { flags: 'a' })
 
     this.writableStreams[identifier + ts] = {
@@ -106,6 +111,68 @@ class FilesStorage {
         this.name
       }] created writable stream ${date.toUTCString()} => ${path}`
     )
+  }
+
+  /**
+   * A row for a period that was already gzipped (late liquidations, recovered trades): put the archive
+   * back as the raw file before appending, so a period is only ever one file, raw while open and .gz
+   * once closed. A raw file left next to the .gz by an older version is merged in after it.
+   * A .gz that doesn't decompress (killed while gzipping, the raw file is still there) is deleted.
+   */
+  async reopenArchive(path) {
+    const gzPath = `${path}.gz`
+
+    if (!(await this.statFile(gzPath))) {
+      return
+    }
+
+    const tmpPath = `${path}.reopen`
+
+    try {
+      await pipeline(
+        fs.createReadStream(gzPath),
+        zlib.createGunzip(),
+        fs.createWriteStream(tmpPath)
+      )
+
+      if (await this.statFile(path)) {
+        await pipeline(
+          fs.createReadStream(path),
+          fs.createWriteStream(tmpPath, { flags: 'a' })
+        )
+      }
+
+      await fs.promises.rename(tmpPath, path)
+      await fs.promises.unlink(gzPath)
+      console.debug(`[storage/${this.name}] reopened ${gzPath} for late rows`)
+    } catch (error) {
+      await fs.promises.rm(tmpPath, { force: true })
+
+      if (/^Z_/.test(error.code)) {
+        console.error(
+          `[storage/${this.name}] deleted unreadable ${gzPath}\n\t${error.message}`
+        )
+        await fs.promises.rm(gzPath, { force: true })
+      } else {
+        console.error(
+          `[storage/${this.name}] failed to reopen ${gzPath}\n\t${error.message}`
+        )
+      }
+    }
+  }
+
+  /**
+   * Register a gzip or reopen of a raw file: a stream opening on that path, and exit, wait for it.
+   */
+  trackPending(path, promise) {
+    this.pendingGzips[path] = promise
+    promise.then(() => {
+      if (this.pendingGzips[path] === promise) {
+        delete this.pendingGzips[path]
+      }
+    })
+
+    return promise
   }
 
   reviewStreams() {
@@ -138,13 +205,7 @@ class FilesStorage {
 
         if (config.filesGzipAfterUse) {
           try {
-            const gzip = this.gzipFileAndRemoveRaw(path, true)
-            this.pendingGzips[path] = gzip
-            gzip.then(() => {
-              if (this.pendingGzips[path] === gzip) {
-                delete this.pendingGzips[path]
-              }
-            })
+            this.trackPending(path, this.gzipFileAndRemoveRaw(path, true))
           } catch (error) {
             console.error(
               `[storage/${this.name}] failed to gzip & remove original file "${path}"`,
@@ -160,10 +221,8 @@ class FilesStorage {
    * Gzip the raw file into `${rawPath}.gz` and remove the raw file.
    *
    * @param {string} path raw or .gz path
-   * @param {boolean} append add a gzip member to an existing .gz instead of replacing it. Needed when a
-   * stream closes: a row arriving after its period's file was already gzipped (late liquidations,
-   * recovered trades) reopens that period as a new raw file holding only the late rows, and replacing
-   * the .gz would wipe the whole archive. gunzip/zcat read concatenated members as one stream.
+   * @param {boolean} append add a gzip member to an existing .gz instead of replacing it, so closing a
+   * stream never wipes an archive (see reopenArchive). gunzip/zcat read concatenated members as one stream.
    */
   gzipFileAndRemoveRaw(path, append = false) {
     let rawPath = path
@@ -236,7 +295,7 @@ class FilesStorage {
     return output
   }
 
-  save(trades) {
+  save(trades, isExiting) {
     return new Promise(resolve => {
       const output = this.prepareTrades(trades)
 
@@ -306,10 +365,13 @@ class FilesStorage {
       }
 
       Promise.all(promises).then(() => resolve())
-    }).then(success => {
-      this.reviewStreams()
+    }).then(() => {
+      if (isExiting) {
+        // let gzips and reopens finish: exiting in the middle of one leaves a truncated file
+        return Promise.all(Object.values(this.pendingGzips))
+      }
 
-      return success
+      this.reviewStreams()
     })
   }
 
