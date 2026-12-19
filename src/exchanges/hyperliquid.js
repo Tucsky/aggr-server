@@ -2,6 +2,10 @@ const Exchange = require('../exchange')
 const { readProducts, saveProducts } = require('../services/catalog')
 const axios = require('axios')
 
+// HIP-3 builder-deployed perp dexes to list alongside native perps
+// their coins are namespaced by dex (xyz:NVDA)
+const HIP3_DEXES = ['xyz']
+
 class Hyperliquid extends Exchange {
   constructor() {
     super()
@@ -27,6 +31,15 @@ class Hyperliquid extends Exchange {
       } catch (error) {
         console.error(`[${this.id}/getProducts] failed to read products`, error)
       }
+
+      if (
+        formatedProducts &&
+        (!formatedProducts.dexes ||
+          formatedProducts.dexes.join() !== HIP3_DEXES.join())
+      ) {
+        // cached with another set of dexes
+        formatedProducts = null
+      }
     }
 
     // Fetch new products if no cache available
@@ -34,15 +47,21 @@ class Hyperliquid extends Exchange {
       try {
         console.log(`[${this.id}] fetching products via POST API`)
 
-        const response = await axios.post(
-          this.endpoints.PRODUCTS,
-          { type: 'meta' },
-          {
-            headers: { 'Content-Type': 'application/json' }
-          }
-        )
+        const responses = []
 
-        formatedProducts = this.formatProducts(response.data) || []
+        for (const dex of [null, ...HIP3_DEXES]) {
+          const response = await axios.post(
+            this.endpoints.PRODUCTS,
+            dex ? { type: 'meta', dex } : { type: 'meta' },
+            {
+              headers: { 'Content-Type': 'application/json' }
+            }
+          )
+
+          responses.push(response.data)
+        }
+
+        formatedProducts = this.formatProducts(responses) || []
 
         // Save to cache
         await saveProducts(this.id, formatedProducts)
@@ -68,17 +87,19 @@ class Hyperliquid extends Exchange {
     return this.products
   }
 
-  formatProducts(response) {
+  formatProducts(responses) {
     const products = []
 
-    if (response && response.universe && response.universe.length) {
-      for (const product of response.universe) {
-        products.push(product.name)
+    for (const meta of responses) {
+      if (meta && meta.universe) {
+        for (const product of meta.universe) {
+          products.push(product.name)
+        }
       }
     }
 
     console.log(`[${this.id}] formatted ${products.length} products`)
-    return { products }
+    return { products, dexes: HIP3_DEXES }
   }
 
   /**
@@ -141,8 +162,8 @@ class Hyperliquid extends Exchange {
   onMessage(event, api) {
     const json = JSON.parse(event.data)
 
-    if (json && json.channel === 'trades') {
-      const pair = json.data.length && json.data[0].coin
+    if (json && json.channel === 'trades' && json.data.length) {
+      const pair = json.data[0].coin
 
       if (api.ignoreWelcomeMessage && api.ignoreWelcomeMessage[pair]) {
         delete api.ignoreWelcomeMessage[pair]

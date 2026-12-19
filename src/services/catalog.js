@@ -239,7 +239,8 @@ module.exports.parseMarket = function (exchangeId, symbol, noStable = true) {
   } else if (exchangeId === 'KUCOIN') {
     localSymbol = localSymbol.replace(/M$/, '')
   } else if (exchangeId === 'HYPERLIQUID') {
-    localSymbol = localSymbol.replace(/^k/, '') + 'USD'
+    // strip HIP-3 dex prefix (xyz:STX) and k (1000) prefix (kPEPE)
+    localSymbol = localSymbol.replace(/^[a-z0-9]+:/, '').replace(/^k/, '') + 'USDC'
   } else if (exchangeId === 'PHEMEX') {
     localSymbol = localSymbol.replace(/^[a-z]/, '')
   }
