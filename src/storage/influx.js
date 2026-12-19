@@ -10,6 +10,17 @@ require('../typedef')
 
 const DAY = 1000 * 60 * 60 * 24
 
+/**
+ * Escape a value for use inside an InfluxQL single-quoted string literal
+ * @param {string} value
+ * @returns {string}
+ */
+const escapeInfluxString = value =>
+  String(value)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\n/g, '\\n')
+
 class InfluxStorage {
   constructor() {
     this.name = this.constructor.name
@@ -863,12 +874,14 @@ class InfluxStorage {
               })
 
               if (markets.length) {
-                return markets.map(a => `market = '${a}'`).join(' OR ')
+                return markets
+                  .map(a => `market = '${escapeInfluxString(a)}'`)
+                  .join(' OR ')
               }
             }
           }
 
-          return `market = '${marketOrIndex}'`
+          return `market = '${escapeInfluxString(marketOrIndex)}'`
         })
         .join(' OR ')})`
     }
