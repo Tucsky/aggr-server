@@ -5,6 +5,25 @@ const EventEmitter = require('events')
 const { indexes, getIndex } = require('./connections')
 const { getHms, sleep, ago } = require('../helper')
 const webPush = require('web-push')
+const { URL } = require('url')
+
+/**
+ * Endpoints come from the public api and are used as object keys:
+ * only accept what a push subscription can be (an https url)
+ * @param {any} endpoint
+ * @returns {boolean}
+ */
+function isValidEndpoint(endpoint) {
+  if (typeof endpoint !== 'string') {
+    return false
+  }
+
+  try {
+    return new URL(endpoint).protocol === 'https:'
+  } catch (_error) {
+    return false
+  }
+}
 
 class AlertService extends EventEmitter {
   constructor() {
@@ -12,7 +31,8 @@ class AlertService extends EventEmitter {
 
     this.enabled = false
     this.alerts = {}
-    this.alertEndpoints = {}
+    // no prototype, so a key like __proto__ is just a key
+    this.alertEndpoints = Object.create(null)
     this.alertsQueue = []
 
     if (config.influxCollectors && config.collect && !config.api) {
@@ -61,6 +81,10 @@ class AlertService extends EventEmitter {
   }
 
   toggleAlert(alert, messageId) {
+    if (!isValidEndpoint(alert.endpoint)) {
+      throw new Error('invalid alert endpoint')
+    }
+
     if (alert.market.indexOf(':') !== -1) {
       throw new Error('you are using an outdated client, please refresh')
     }
@@ -329,8 +353,10 @@ class AlertService extends EventEmitter {
   }
 
   async getAlerts() {
-    this.alertEndpoints =
-      (await persistenceService.get('alerts-endpoints')) || {}
+    this.alertEndpoints = Object.assign(
+      Object.create(null),
+      await persistenceService.get('alerts-endpoints')
+    )
 
     const now = Date.now()
 
