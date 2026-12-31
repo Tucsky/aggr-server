@@ -1,5 +1,6 @@
 const Exchange = require('../exchange')
 const axios = require('axios')
+const config = require('../config')
 const { getHms } = require('../helper')
 
 class Okex extends Exchange {
@@ -150,15 +151,20 @@ class Okex extends Exchange {
     }
 
     if (json.arg.channel === 'liquidation-orders') {
+      // OKX pushes some liquidations minutes to a day late: drop them, their period file may be closed already
+      const minTimestamp = Date.now() - config.filesCloseAfter
+
       const liqs = json.data.reduce((acc, pairData) => {
         if (api._connected.indexOf(pairData.instId) === -1) {
           return acc
         }
 
         return acc.concat(
-          pairData.details.map(liquidation =>
-            this.formatLiquidation(liquidation, pairData.instId)
-          )
+          pairData.details
+            .filter(liquidation => +liquidation.ts >= minTimestamp)
+            .map(liquidation =>
+              this.formatLiquidation(liquidation, pairData.instId)
+            )
         )
       }, [])
 
